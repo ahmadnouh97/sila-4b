@@ -22,8 +22,18 @@ from sila.evaluation import score_examples
 from sila.followup_data import to_example
 
 
-def select_checkpoint(base: dict, candidates: dict[str, dict]) -> str | None:
+def select_checkpoint(
+    base: dict,
+    candidates: dict[str, dict],
+    *,
+    guard_base: dict | None = None,
+    guard_candidates: dict[str, dict] | None = None,
+) -> str | None:
     """Require development improvement and zero English/no-call regression."""
+    if (guard_base is None) != (guard_candidates is None) or (
+        guard_candidates is not None and candidates.keys() != guard_candidates.keys()
+    ):
+        raise ValueError("Guard baseline and candidates must be paired")
     eligible = {
         name: scores
         for name, scores in candidates.items()
@@ -36,6 +46,14 @@ def select_checkpoint(base: dict, candidates: dict[str, dict]) -> str | None:
         )["success"]
         and scores["en"]["exact_tool_call_accuracy"]
         >= base["en"]["exact_tool_call_accuracy"]
+        and (
+            guard_base is None
+            or all(
+                guard_candidates[name][language][metric] >= guard_base[language][metric]
+                for language in ("ar", "en")
+                for metric in ("exact_tool_call_accuracy", "negative_case_accuracy")
+            )
+        )
     }
     return (
         max(eligible, key=lambda name: eligible[name]["ar"]["exact_tool_call_accuracy"])
@@ -59,6 +77,32 @@ def verified_checkpoint(results_dir: Path) -> dict:
     return record
 
 
+def verified_results(results_dir: Path, baseline_dir: Path) -> tuple[dict, dict]:
+    """Check candidate identity and paired settings before considering its scores."""
+    candidate = json.loads((results_dir / "summary.json").read_text(encoding="utf-8"))
+    baseline = json.loads((baseline_dir / "summary.json").read_text(encoding="utf-8"))
+    record = verified_checkpoint(results_dir)
+    baseline_record = json.loads(
+        (baseline_dir / "run.json").read_text(encoding="utf-8")
+    )
+    if baseline_record != {**baseline["settings"], "adapter": None} or record != {
+        **candidate["settings"],
+        "adapter": candidate["adapter"],
+        "adapter_sha256": record["adapter_sha256"],
+        "adapter_config_sha256": record["adapter_config_sha256"],
+    }:
+        raise ValueError("summary settings differ from the scored run record")
+    if baseline["adapter"] is not None or candidate["adapter"] != record["adapter"]:
+        raise ValueError("summary does not match the scored base/checkpoint")
+    if candidate["settings"] != baseline["settings"]:
+        raise ValueError("development inputs, prompts, software, or decoding differ")
+    if json.loads((results_dir / "hardware.json").read_text()) != json.loads(
+        (baseline_dir / "hardware.json").read_text()
+    ):
+        raise ValueError("development hardware, quantization dtype, or template differ")
+    return candidate, record
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -66,6 +110,12 @@ def main() -> None:
     )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--adapter", type=Path)
+    parser.add_argument("--batch-size", type=int, default=1)
+    parser.add_argument(
+        "--reference", type=Path, help="Read-only baseline for selection"
+    )
+    parser.add_argument("--guard-base", type=Path)
+    parser.add_argument("--guard-results", type=Path, nargs="+")
     parser.add_argument("--score-only", action="store_true")
     parser.add_argument(
         "--select",
@@ -74,34 +124,59 @@ def main() -> None:
         help="candidate score directories; output-dir is baseline",
     )
     args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("batch size must be positive")
+    if bool(args.guard_base) != bool(args.guard_results):
+        parser.error("--guard-base and --guard-results must be paired")
+    if (args.reference or args.guard_base) and not args.select:
+        parser.error("--reference/--guard-base require --select")
     if args.select:
-        base = json.loads(
-            (args.output_dir / "summary.json").read_text(encoding="utf-8")
-        )
+        baseline_dir = args.reference or args.output_dir
+        base = json.loads((baseline_dir / "summary.json").read_text(encoding="utf-8"))
         candidates = {}
         records = {}
         for path in args.select:
-            candidate = json.loads((path / "summary.json").read_text(encoding="utf-8"))
-            record = verified_checkpoint(path)
-            if candidate["adapter"] != record["adapter"]:
-                raise ValueError("summary does not match the scored checkpoint")
-            if candidate["settings"] != base["settings"]:
-                raise ValueError(
-                    "development inputs, prompts, software, or decoding differ"
-                )
-            if json.loads((path / "hardware.json").read_text()) != json.loads(
-                (args.output_dir / "hardware.json").read_text()
-            ):
-                raise ValueError(
-                    "development hardware, quantization dtype, or template differ"
-                )
+            candidate, record = verified_results(path, baseline_dir)
             candidates[str(path)] = candidate
             records[str(path)] = record
-        selected = select_checkpoint(base, candidates)
+        guard_base = None
+        paired = None
+        if args.guard_base:
+            guard_base = json.loads(
+                (args.guard_base / "summary.json").read_text(encoding="utf-8")
+            )
+            guards = {}
+            for path in args.guard_results:
+                scores, record = verified_results(path, args.guard_base)
+                identity = (
+                    str(Path(record["adapter"]).resolve()),
+                    record["adapter_sha256"],
+                    record["adapter_config_sha256"],
+                )
+                if identity in guards:
+                    raise ValueError("duplicate guard checkpoint")
+                guards[identity] = scores
+            paired = {}
+            for name, record in records.items():
+                identity = (
+                    str(Path(record["adapter"]).resolve()),
+                    record["adapter_sha256"],
+                    record["adapter_config_sha256"],
+                )
+                if identity not in guards:
+                    raise ValueError("missing paired guard scores for checkpoint")
+                paired[name] = guards[identity]
+            if len(guards) != len(paired):
+                raise ValueError("unpaired guard scores")
+        selected = select_checkpoint(
+            base, candidates, guard_base=guard_base, guard_candidates=paired
+        )
         result = {
             "selected_results": selected,
             "selected_adapter": candidates[selected]["adapter"] if selected else None,
-            "promote_to_final_evaluation": selected is not None,
+            "promote_to_final_evaluation": selected is not None and guard_base is None,
+            "requires_response_quality_review": selected is not None
+            and guard_base is not None,
             "selected_weight_hash": records[selected]["adapter_sha256"]
             if selected
             else None,
@@ -109,6 +184,7 @@ def main() -> None:
             if selected
             else None,
         }
+        args.output_dir.mkdir(parents=True, exist_ok=True)
         write_json(args.output_dir / "selection.json", result)
         print(json.dumps(result, indent=2))
         return
@@ -147,6 +223,11 @@ def main() -> None:
             for name in ("torch", "transformers", "peft", "bitsandbytes")
         },
     }
+    if args.batch_size > 1:
+        settings["inference_batch_size"] = args.batch_size
+        settings["batch_runner_sha256"] = sha256(
+            Path(__file__).with_name("batched_inference.py")
+        )
     record = {
         **settings,
         "adapter": str(args.adapter.resolve()) if args.adapter else None,
@@ -209,7 +290,14 @@ def main() -> None:
             )
         model.eval()
         predictions = generate_predictions(
-            model, tokenizer, examples, raw_path, variant, generation, predictions
+            model,
+            tokenizer,
+            examples,
+            raw_path,
+            variant,
+            generation,
+            predictions,
+            batch_size=args.batch_size,
         )
         del model
         torch.cuda.empty_cache()

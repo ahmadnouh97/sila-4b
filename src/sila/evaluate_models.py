@@ -219,7 +219,17 @@ def generate_predictions(
     variant: str,
     generation: dict,
     existing: list[RawPrediction],
+    *,
+    batch_size: int = 1,
 ) -> list[RawPrediction]:
+    if batch_size < 1:
+        raise ValueError("batch size must be positive")
+    if batch_size > 1:
+        from sila.batched_inference import generate_batched_predictions
+
+        return generate_batched_predictions(
+            model, tokenizer, examples, path, variant, generation, existing, batch_size
+        )
     import torch
 
     predictions = list(existing)
