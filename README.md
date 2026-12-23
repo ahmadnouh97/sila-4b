@@ -2,7 +2,7 @@
 
 An Arabic tool-calling experiment with Qwen3-4B, QLoRA, and paired evaluation on a single 8 GB laptop GPU.
 
-**Result: the adapter failed the preset acceptance criteria.** Arabic exact-call accuracy fell by 7.14 percentage points, English BFCL accuracy fell by 2.40 points, and Arabic no-call accuracy stayed unchanged. The project records the training pipeline, evaluation controls, failure analysis, and limits of that result.
+**Result: the adapter failed the preset acceptance criteria.** Arabic exact-call accuracy fell by 7.14 percentage points, English BFCL accuracy fell by 2.40 points, and Arabic no-call accuracy stayed unchanged. The project records the training pipeline, evaluation controls, failure analysis, and limits of that result. That is the first run; later runs through v1.12, described below, were not accepted either.
 
 [Reproduction guide](docs/reproduction.md)
 
@@ -91,7 +91,7 @@ The adapter had to meet the acceptance criteria against both bases. It failed on
 
 - **Arabic:** the gain over the plain base is three net calls (5 fixed, 2 lost; exact McNemar p = 0.45), exactly at the 25% error-reduction threshold. It is encouraging, not proof. The gain over the prompted base is larger (8 fixed, 1 lost; p = 0.04).
 - **English:** 39 BFCL cases were lost and 11 gained against the plain base (p < 0.001). Of the 41 cases that either base solved and the adapter lost, 25 are unnecessary questions, and 14 of those ask for an optional parameter.
-- **Likely cause:** only 4 of the 44 tools with training calls have an optional parameter, so the data taught asking for missing values but rarely taught leaving optional ones out. The development set had only nine cases aimed at this, so the target did not catch it. This explanation has not been tested by another run. The v1.12 corpus targets it, with optional parameters on 28 of 72 training tools and a 640-case development set, but no adapter has been trained on it. BFCL errors shaped its design, so a later BFCL gain would need a fresh English test to support a general claim.
+- **Likely cause:** only 4 of the 44 tools with training calls have an optional parameter, so the data taught asking for missing values but rarely taught leaving optional ones out. The development set had only nine cases aimed at this, so the target did not catch it. This explanation has not been tested by another run. The v1.12 corpus targets it, with optional parameters on 28 of 72 training tools and a 640-case development set, and its result is below. BFCL errors shaped its design, so a later BFCL gain would need a fresh English test to support a general claim.
 
 **ArabFuncBench** (1,000 Arabic cases, 800 needing a call), scored after the decision above. It does not change the verdict, but it is a clear step backwards in Arabic: the adapter skipped 280 of the 800 needed calls, and against the prompted base it was better on 4 cases and worse on 197.
 
@@ -118,6 +118,32 @@ These cases come from the same generator as the training data, which helps expla
 
 The Arabic set is small, with ten cases per category; synthetic training text has not had linguistic review. The leakage audit cannot exclude semantic similarity, BFCL covers a fixed subset rather than general English ability, and no-call scoring measures a decision rather than reply quality or safety. These are single runs, not evidence that QLoRA generally helps or harms Arabic performance.
 
+### v1.12 result: not accepted
+
+One 375-update run on the v1.12 corpus, with v1.11's recipe, on December 23, 2026. Against a target frozen before training, checkpoint 125 failed and checkpoints 250 and 375 passed. Checkpoint 375 was selected (most Arabic calls) and scored on the final sets:
+
+| Final evaluation | Base | Base + prompt | v1.12 adapter + prompt | Pass |
+|---|---:|---:|---:|---|
+| Arabic exact calls, 70 cases | 58 (82.86%) | 54 (77.14%) | 60 (85.71%) | No |
+| Arabic no-call decisions, 30 cases | 17 (56.67%) | 21 (70.00%) | 20 (66.67%) | No |
+| English BFCL official AST, 500 cases | 469 (93.80%) | 465 (93.00%) | 439 (87.80%) | No |
+| BFCL Live calls, 1,228 cases | 917 (74.67%) | 899 (73.21%) | 891 (72.56%) | No |
+| BFCL Live no-call, 759 cases | 617 (81.29%) | 666 (87.75%) | 695 (91.57%) | Not gated |
+| BFCL Live missed calls, of 1,228 | 25 | 76 | 119 | Not gated |
+| ArabFuncBench missed calls, of 800 | 29 | 87 | 151 | Not gated |
+| ArabFuncBench TSA | 95.90% | 91.10% | 84.80% | Not gated |
+
+"Pass" requires passing against both bases. BFCL Live calls are within the 2-point limit against the prompted base (-0.65) and just outside it against the plain base (-2.12). **The base stays the recommended model.**
+
+The adapter abstains better on BFCL Live's irrelevant requests but asks or declines more often when a call is needed. The development scores below come from the training data's generator and did not carry over, as with v1.11.
+
+| v1.12 development, 640 cases | Best base | Checkpoint 375 |
+|---|---:|---:|
+| Arabic calls | 69/227 | 176/227 |
+| Arabic no-call | 52/93 | 73/93 |
+| English calls | 109/227 | 197/227 |
+| English no-call | 64/93 | 83/93 |
+
 ## Review the code without a GPU
 
 Use Python 3.14 and [uv](https://docs.astral.sh/uv/). From a fresh clone:
@@ -140,10 +166,10 @@ The tests and illustrative template require no GPU, model download, or private e
 | [v1.11 generator](src/sila/followup_v111.py) / [tool catalog](src/sila/followup_v111_tools.py) / [Arabic wording](src/sila/followup_v111_text.py) | Bilingual natural-request corpus; writes `data/followup-v1.11/` and never replaces it |
 | [v1.12 generator](src/sila/followup_v112.py) / [tool catalog](src/sila/followup_v112_tools.py) | Adds optional, implied, and schema-formatted values to the v1.11 corpus; writes `data/followup-v1.12/` |
 | [v1.12 acceptance rule](src/sila/gate_v112.py) | The v1.11 rule plus a limit on unnecessary questions; written before any v1.12 score |
-| [BFCL V2 Live](src/sila/bfcl_live.py) | Fresh English test for v1.12: fixed case filter, official scoring, and overlap audit; not scored yet |
+| [BFCL V2 Live](src/sila/bfcl_live.py) | Fresh English test for v1.12: fixed case filter, official scoring, and overlap audit |
 | [Prompted scoring](src/sila/prompted.py) | The fixed system prompt, resumable scoring with it, and the v1.11 development rule |
 | [v1.11 notebook](notebooks/train_qwen_qlora_v111.ipynb) | Prompted QLoRA run; disabled unless `SILA_TRAINING_AUTHORIZED=v1.11` |
-| [v1.12 notebook](notebooks/train_qwen_qlora_v112.ipynb) | Same recipe on the v1.12 data, not run; also needs a frozen acceptance target |
+| [v1.12 notebook](notebooks/train_qwen_qlora_v112.ipynb) | Same recipe on the v1.12 data; also needs a frozen acceptance target |
 | [Development scoring](src/sila/development.py) | Cached-base/checkpoint generation, exact-call scoring, and hash-verified candidate selection |
 | [Validation](src/sila/validate_stress_set.py) / [leakage audit](src/sila/audit_leakage.py) | Structural/review checks and exact/normalized overlap checks |
 | [Paired runner](src/sila/evaluate_models.py) | Raw-response persistence, compatible-prefix resume, inference, scoring, and acceptance verdict |

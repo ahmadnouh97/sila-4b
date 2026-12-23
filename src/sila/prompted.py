@@ -5,6 +5,7 @@ same text and the same batches, and generated calls are never executed.
 """
 
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -20,6 +21,12 @@ from sila.benchmark_metrics import (
     load_bfcl_checker,
     score_arabfuncbench,
     score_bfcl,
+)
+from sila.bfcl_live import (
+    MAX_PROMPT_TOKENS,
+    load_live,
+    score_live,
+    verify_files,
 )
 from sila.evaluate_models import (
     MODEL_ID,
@@ -52,11 +59,14 @@ SYSTEM_PROMPT_SHA256 = (
     "cf3e40f5213a3131288739df985a50742fa1b24b7047166844cca9a1a4eda833"
 )
 DEVELOPMENT_SETS = {
+    "v112": Path("data/followup-v1.12/development.jsonl"),
     "v111": Path("data/followup-v1.11/development.jsonl"),
     "v18": Path("data/followup-v1.8-dev2/development.jsonl"),
     "v110": Path("data/followup-v1.10/development.jsonl"),
 }
 FINAL_SETS = ("arabic", "bfcl", "arabfuncbench")
+LIVE_SET = "bfcl_live"
+LIVE_AUDIT = Path("reports/followup-v1.12/bfcl_live_audit.json")
 GENERATION = {
     "do_sample": False,
     "num_beams": 1,
@@ -163,12 +173,35 @@ def gate(reference: dict, candidate: dict, old: dict, old_candidate: dict) -> di
     return {"criteria": criteria, "passed": all(criteria.values())}
 
 
+@functools.cache
+def live_batch() -> Any:
+    """Load exactly the BFCL Live cases that passed the leakage audit."""
+    from transformers import AutoTokenizer
+
+    verify_files()
+    tokenizer = AutoTokenizer.from_pretrained(
+        MODEL_ID, revision=MODEL_REVISION, local_files_only=True
+    )
+
+    def tokens(example: EvaluationExample) -> int:
+        text = render(tokenizer, example)
+        return len(tokenizer(text, add_special_tokens=False)["input_ids"])
+
+    batch, _ = load_live(prompt_tokens=tokens)
+    audited = json.loads(LIVE_AUDIT.read_text(encoding="utf-8"))
+    if [e.id for e in batch.examples] != audited["case_ids"]:
+        raise ValueError(f"BFCL Live cases differ from the audit ({MAX_PROMPT_TOKENS})")
+    return batch
+
+
 def load_sets(names: Sequence[str]) -> tuple[dict, Any]:
     """Load development files, and the fixed final sets through their hash checks."""
     sets, bfcl = {}, None
     if any(name in FINAL_SETS for name in names):
         _, suites, bfcl = load_inputs(Path.cwd(), Path("outputs/qwen3-4b-arabic-qlora"))
         sets |= suites
+    if LIVE_SET in names:
+        sets[LIVE_SET] = live_batch().examples
     for name in names:
         if name in DEVELOPMENT_SETS:
             rows = read_jsonl(DEVELOPMENT_SETS[name])
@@ -243,6 +276,9 @@ def summarize(name: str, examples: Sequence, rows: list[dict], bfcl: Any) -> dic
     report = score(examples, rows)
     if name == "arabic":
         return summary | {"counts": report.counts, "rates": report.rates}
+    if name == LIVE_SET:
+        live = score_live(live_batch(), report, load_bfcl_checker(vendor))
+        return summary | {k: v for k, v in live.items() if k != "results"}
     if name == "bfcl":
         scored = score_bfcl(bfcl, report, load_bfcl_checker(vendor))
     else:
@@ -263,7 +299,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument(
-        "--sets", nargs="+", choices=[*DEVELOPMENT_SETS, *FINAL_SETS], required=True
+        "--sets",
+        nargs="+",
+        choices=[*DEVELOPMENT_SETS, *FINAL_SETS, LIVE_SET],
+        required=True,
     )
     parser.add_argument("--adapter", type=Path)
     parser.add_argument("--no-prompt", action="store_true")

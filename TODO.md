@@ -101,7 +101,7 @@ was frozen before its inference. Both versions are preserved.
 - [x] Write the v1.12 acceptance rule before seeing any v1.12 scores
   (`sila.gate_v112`): the v1.11 rule plus at most 2 points more missed calls than
   the better base, per language. All three v1.11 checkpoints fail this rule.
-- [ ] Score the plain and prompted base on v1.12 development, then freeze
+- [x] Score the plain and prompted base on v1.12 development, then freeze
   `outputs/development-v1.12/gate.json` with `python -m sila.gate_v112 --freeze`.
 - [x] Choose a fresh English test, because BFCL's error types shaped v1.12.
   Choice: BFCL V2 Live at the pinned Gorilla revision (Apache 2.0): 258 simple,
@@ -114,15 +114,17 @@ was frozen before its inference. Both versions are preserved.
   1,228 of 1,311 call cases and 759 of 884 no-call cases. The official evaluator
   accepts a correct answer for every kept call. The v1.12 corpus shares no
   prompt, tool name, schema, or expected call with it.
-- [ ] Add BFCL V2 Live to `sila.prompted` once no scoring job is running.
-- [ ] Score it only for a checkpoint that passes the gate, next to both bases, with
+- [x] Add BFCL V2 Live to `sila.prompted` once no scoring job is running.
+- [x] Score it only for a checkpoint that passes the gate, next to both bases, with
   the official AST evaluator. English calls may fall by at most 2 points against
   the better base. Still report the original 500 BFCL cases. BFCL Live is public
   since August 2024, so the base may have seen it: compare versions, not levels.
 - [x] Prepare `notebooks/train_qwen_qlora_v112.ipynb`: v1.11's recipe, new data.
   Its checks before model loading were run on the real files. It refuses to load
   a model without the frozen gate and `SILA_TRAINING_AUTHORIZED=v1.12`.
-- [ ] One v1.12 training run. The owner asked on 2026-12-23 to start it once the
+- [x] One v1.12 training run. The owner asked on 2026-12-23 to start it once the
   target is frozen; this does not cover any further run.
-- [ ] Score checkpoints 125, 250, and 375, then apply the rule with
-  `python -m sila.gate_v112 --check`.
+- [x] Score checkpoints 125, 250, and 375, then apply the rule with
+  `python -m sila.gate_v112 --check`. 250 and 375 passed; 375 was chosen.
+- [x] Final tests on checkpoint 375. **Not accepted**: BFCL 439/500, and
+  Arabic fell short against the plain base.
