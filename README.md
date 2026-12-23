@@ -2,7 +2,15 @@
 
 An Arabic tool-calling experiment with Qwen3-4B, QLoRA, and paired evaluation on a single 8 GB laptop GPU.
 
-**Result: the adapter failed the preset acceptance criteria.** Arabic exact-call accuracy fell by 7.14 percentage points, English BFCL accuracy fell by 2.40 points, and Arabic no-call accuracy stayed unchanged. The project records the training pipeline, evaluation controls, failure analysis, and limits of that result. That is the first run; later runs through v1.12, described below, were not accepted either.
+**Result so far: a better Arabic score on the reviewed set, but no adapter has passed the preset acceptance criteria, so the base model remains the recommended one.**
+
+| Final evaluation | Base | First run | [v1.11](#v111-result-better-arabic-worse-english-not-accepted) | [v1.12](#v112-result-not-accepted) |
+|---|---:|---:|---:|---:|
+| Arabic exact calls, of 70 | 58 | 53 | **61** | 60 |
+| Arabic correct no-call, of 30 | 17 | 17 | 23 | 20 |
+| English BFCL, 500 cases | 93.80% | 91.40% | 88.20% | 87.80% |
+
+v1.11 and v1.12 train on Arabic and English and run with a system prompt; the base column has none. v1.11's gain of three net calls over the base is small enough to be chance, and both later runs lose too much English accuracy. The sections below cover the first, Arabic-only run and then the follow-ups, including the failure analysis and the limits of each result.
 
 [Reproduction guide](docs/reproduction.md)
 
