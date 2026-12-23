@@ -208,3 +208,29 @@ def test_qwen_native_response_contract() -> None:
         [example("one", None)], [prediction("one", "ما المدينة التي تقصدها؟")]
     ).examples[0]
     assert not strict.result.exact_match
+
+
+def test_qwen_prose_may_open_with_a_quote() -> None:
+    args = {"city": "عمان"}
+    prose = [
+        '"UNKNOWN-200" is not available. The options are: A, B. Which would you like?',
+        '"عمان" غير متاحة. أي مدينة تقصد؟',
+    ]
+    broken = [
+        '"ما المدينة التي تقصدها؟"',
+        '"name": "get_weather", "arguments": {"city": "عمان"}',
+        json.dumps(call(args)),
+        '""',
+        '"',
+    ]
+    for text in prose + broken:
+        for expected in (None, args):
+            raw = prediction("one", text)
+            item = score_examples(
+                [example("one", expected)], [raw], output_format="qwen"
+            ).examples[0]
+            assert item.result.exact_match is (text in prose and expected is None), text
+            assert not item.valid_structured_output
+            assert (item.result.parse_error is None) is (text in prose), text
+    strict = score_examples([example("one", None)], [prediction("one", prose[0])])
+    assert not strict.examples[0].result.exact_match

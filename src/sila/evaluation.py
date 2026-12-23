@@ -55,7 +55,14 @@ def _response_value(text: str, output_format: str) -> tuple[JsonValue, bool]:
             text, object_pairs_hook=_no_duplicates, parse_constant=_reject_constant
         )
     except json.JSONDecodeError:
-        if output_format == "qwen" and not wrapped and text and text[0] not in '{["`<':
+        # Prose may open with a quoted word; a bare call fragment stays malformed.
+        quoted = text.startswith('"') and text != '"' and '"arguments' not in text
+        if (
+            output_format == "qwen"
+            and not wrapped
+            and text
+            and (quoted or text[0] not in '{["`<')
+        ):
             # ponytail: plain prose means no call; reply quality needs manual review.
             return None, False
         raise
