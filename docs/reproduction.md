@@ -57,6 +57,45 @@ uv run python -m sila.development --data data/followup-v1.8-dev2/development.jso
 
 `base-dev2/selection.json` is null if no checkpoint clears Arabic improvement and zero English/no-call regression. Otherwise it records the selected adapter path and weight/config hashes. Freeze that adapter, then run `sila.evaluate_models --run-dir outputs/qwen3-4b-arabic-qlora-v1.8 --adapter-dir <selected checkpoint> --output-dir <new final results directory>`. The runner derives corpus/audit paths from the training record, with explicit `--data-dir` and `--audit-path` overrides available. Use official BFCL AST for the final BFCL score; development exact-call scoring is a separate first-party diagnostic.
 
+### v1.11 prompted follow-up
+
+Base and adapter both receive the fixed system prompt in `sila.prompted`; the adapter is trained with it and must be used with it. Inputs are `data/followup-v1.11/` (6,000 training / 800 validation / 480 development rows) with the audit in `reports/followup-v1.11/leakage_audit.json`. Reuse the existing files. The generator refuses to replace a folder, so building them again needs a new output path.
+
+```powershell
+$env:PYTHONPATH = "src"
+$env:PYTHONIOENCODING = "utf-8"
+uv run python -m sila.followup_v111 --output data/followup-v1.11 --ai-reviewed
+uv run python -m sila.audit_leakage --data-dir data/followup-v1.11 --development data/followup-v1.11/development.jsonl --output reports/followup-v1.11/leakage_audit.json
+```
+
+`--ai-reviewed` records that a review took place; omit it for an unreviewed draft. Score the untrained base with and without the prompt, then freeze the acceptance target **before** training. For each metric, `outputs/development-v1.11/gate.json` takes the better of the two; the rule is `gate` in `sila.prompted`.
+
+```powershell
+uv run python -m sila.prompted --sets v111 v18 v110 --output-dir outputs/development-v1.11/base-prompt
+uv run python -m sila.prompted --sets v111 v18 v110 --no-prompt --output-dir outputs/development-v1.11/base
+```
+
+After an explicit training request, start Jupyter with `SILA_TRAINING_AUTHORIZED=v1.11` set and run `notebooks/train_qwen_qlora_v111.ipynb`. It requires the audit, the frozen target, and an empty output folder. The recorded run executed the same notebook cells from a script. The recipe is learning rate `5e-5`, effective batch 16, and 375 updates (one pass), with checkpoints at 125, 250, and 375. Close the kernel, then score every checkpoint:
+
+```powershell
+foreach ($step in @(125, 250, 375)) {
+    uv run python -m sila.prompted --sets v111 v18 v110 --adapter "outputs/qwen3-4b-arabic-qlora-v1.11/checkpoint-$step" --output-dir "outputs/development-v1.11/checkpoint-$step"
+}
+```
+
+Only a checkpoint that passes goes to `--sets arabic bfcl arabfuncbench`, next to the base with the prompt and the base with `--no-prompt`. Scoring resumes if interrupted, keeps raw text, and always uses batches of four. The v1.7 results used single prompts without a system prompt, so compare v1.11 only with the bases scored the same way. The recorded base run, frozen target, and checkpoint comparison are local under `outputs/development-v1.11/`.
+
+### v1.12 data (not trained)
+
+`data/followup-v1.12/` (6,000 training / 800 validation / 640 development rows) keeps v1.11's training tools and wording and adds tools with optional parameters, implied values, and schema-defined formats. v1.11's development tools stay out of it, so that set remains a regression check. Reuse the existing files; the commands below are the record of how they were made.
+
+```powershell
+uv run python -m sila.followup_v112 --output data/followup-v1.12 --ai-reviewed
+uv run python -m sila.audit_leakage --data-dir data/followup-v1.12 --development data/followup-v1.12/development.jsonl --output reports/followup-v1.12/leakage_audit.json
+```
+
+`notebooks/train_qwen_qlora_v112.ipynb` is prepared but has not been run. It repeats the v1.11 recipe, so the data is the only change. Acceptance uses `sila.gate_v112`: the v1.11 rule, plus a limit on calls that were needed but answered with a question or refusal. The notebook stops before loading a model unless `outputs/development-v1.12/gate.json` has been frozen for this development set and `SILA_TRAINING_AUTHORIZED=v1.12` is set after an explicit training request.
+
 Development checks:
 
 ```powershell
@@ -90,6 +129,7 @@ Metric sources are downloaded separately into `outputs/evaluation/vendor/` and c
 - Base model: [`Qwen/Qwen3-4B-Instruct-2507`](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507), revision `cdbee75f17c01a7cc42f958dc650907174af0554`. Training uses bitsandbytes NF4 4-bit quantization with LoRA.
 - ArabFuncBench: revision `c11e4e5ede503892b85633c40c16720c75310e48`; licensed CC BY 4.0. Keep it evaluation-only and use the [upstream metrics](https://github.com/lsadouk/ArabFuncBench) for its benchmark scores.
 - BFCL V4: Gorilla revision `9d8416a96d1d69975493f1b6d60ff07d12a1726a`; Apache 2.0. Only the fixed subset described above is in scope.
+- BFCL V2 Live: the `live_simple`, `live_multiple`, and `live_irrelevance` files from the same revision, in `data/benchmarks/bfcl_v4_live/`. This is the fresh English test for v1.12. `sila.bfcl_live` checks the file hashes, applies the fixed filter, and audits a corpus against the kept cases: `uv run python -m sila.bfcl_live --corpus data/followup-v1.12 --output reports/followup-v1.12/bfcl_live_audit.json`.
 - Training corpus: first-party generator v1.7. Its manifest pins the local data hashes and split details.
 
 Local datasets, model outputs, and reports are ignored by Git. Preserve raw model responses for scoring, and never execute generated tool calls.
@@ -125,12 +165,21 @@ uv run hf download lsadouk1111/ArabFuncBench arab_func_bench_examples.json arab_
 Download the two BFCL categories and their original possible answers from the pinned Gorilla revision:
 
 ```powershell
-$bfclUrl = "https://raw.githubusercontent.com/ShishirPatil/gorilla/9d8416a96d1d69975493f1b6d60ff07d12a1726a/berkeley-function-call-leaderboard/data"
+$bfclUrl = "https://raw.githubusercontent.com/ShishirPatil/gorilla/9d8416a96d1d69975493f1b6d60ff07d12a1726a/berkeley-function-call-leaderboard/bfcl_eval/data"
 New-Item -ItemType Directory -Force data/benchmarks/bfcl_v4/possible_answer | Out-Null
 foreach ($category in @("simple_python", "multiple")) {
     $fileName = "BFCL_v4_$category.json"
     Invoke-WebRequest "$bfclUrl/$fileName" -OutFile "data/benchmarks/bfcl_v4/$fileName"
     Invoke-WebRequest "$bfclUrl/possible_answer/$fileName" -OutFile "data/benchmarks/bfcl_v4/possible_answer/$fileName"
+}
+```
+
+Download the BFCL V2 Live files with the same `$bfclUrl`. The irrelevance file has no answer file, because no call is expected:
+
+```powershell
+New-Item -ItemType Directory -Force data/benchmarks/bfcl_v4_live/possible_answer | Out-Null
+foreach ($file in @("BFCL_v4_live_simple.json", "BFCL_v4_live_multiple.json", "BFCL_v4_live_irrelevance.json", "possible_answer/BFCL_v4_live_simple.json", "possible_answer/BFCL_v4_live_multiple.json")) {
+    Invoke-WebRequest "$bfclUrl/$file" -OutFile "data/benchmarks/bfcl_v4_live/$file"
 }
 ```
 
@@ -140,4 +189,4 @@ The owner-reviewed `data/stress_test.jsonl` is local and is **not distributed in
 
 The runner renders prompts with the pinned Qwen tokenizer's `apply_chat_template`, per-example function schemas, and `add_generation_prompt=True`, identically for base and adapter. Preserve the generated assistant text exactly in `RawPrediction.generated_text`; decode only the generated tokens and omit tokenizer special tokens. Native calls use `<tool_call>{"name": "...", "arguments": {...}}</tool_call>`; no-call replies are ordinary assistant prose.
 
-For the reviewed Arabic set, use `score_examples(examples, predictions, output_format="qwen")` for **both** models. This accepts one complete native call block (with optional surrounding prose), canonical JSON calls, JSON `null`, or non-empty plain prose as a no-call decision. Empty replies, malformed structured output, and multiple calls fail scoring. Plain prose does not count toward JSON parse success or valid structured output. The default `output_format="json"` retains the strict JSON-only contract for existing callers. Never select a format based on expected labels, repair malformed calls using gold answers, or execute generated calls. Use the upstream evaluators for benchmark scores rather than treating this internal scorer as BFCL or ArabFuncBench's official metric.
+For the reviewed Arabic set, use `score_examples(examples, predictions, output_format="qwen")` for **both** models. This accepts one complete native call block (with optional surrounding prose), canonical JSON calls, JSON `null`, or non-empty plain prose as a no-call decision. Prose may open with a quoted word; a reply that is only a quoted string is still malformed. Empty replies, malformed structured output, and multiple calls fail scoring. Plain prose does not count toward JSON parse success or valid structured output. The default `output_format="json"` retains the strict JSON-only contract for existing callers. Never select a format based on expected labels, repair malformed calls using gold answers, or execute generated calls. Use the upstream evaluators for benchmark scores rather than treating this internal scorer as BFCL or ArabFuncBench's official metric.
